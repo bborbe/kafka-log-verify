@@ -32,7 +32,7 @@ func encodeVarint(v int64) []byte {
 }
 
 func buildBatch(baseOffset int64, value []byte) []byte {
-	body := []byte{0}
+	body := make([]byte, 1, 64)
 	body = append(body, encodeVarint(0)...)
 	body = append(body, encodeVarint(0)...)
 	body = append(body, encodeVarint(3)...)
@@ -42,7 +42,7 @@ func buildBatch(baseOffset int64, value []byte) []byte {
 	body = append(body, encodeVarint(0)...)
 	record := append(encodeVarint(int64(len(body))), body...)
 
-	payload := make([]byte, 40)
+	payload := make([]byte, 40, 64)
 	binary.BigEndian.PutUint64(payload[6:14], 1000)
 	binary.BigEndian.PutUint64(payload[14:22], 1000)
 	binary.BigEndian.PutUint64(payload[22:30], ^uint64(0))

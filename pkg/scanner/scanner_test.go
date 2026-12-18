@@ -32,7 +32,7 @@ func encodeVarint(v int64) []byte {
 
 // encodeRecord builds one magic-2 record body prefixed by its length.
 func encodeRecord(offsetDelta int64, value []byte) []byte {
-	body := []byte{0} // attributes
+	body := make([]byte, 1, 64) // attributes
 	body = append(body, encodeVarint(0)...)
 	body = append(body, encodeVarint(offsetDelta)...)
 	body = append(body, encodeVarint(3)...) // key length
@@ -46,7 +46,7 @@ func encodeRecord(offsetDelta int64, value []byte) []byte {
 
 // buildBatch builds a valid magic-2 batch with one record per value.
 func buildBatch(baseOffset int64, values ...[]byte) []byte {
-	payload := make([]byte, 40)
+	payload := make([]byte, 40, 64)
 	binary.BigEndian.PutUint32(payload[2:6], uint32(len(values)-1)) // lastOffsetDelta
 	binary.BigEndian.PutUint64(payload[6:14], 1000)                 // baseTimestamp
 	binary.BigEndian.PutUint64(payload[14:22], 1000)                // maxTimestamp
@@ -111,28 +111,31 @@ var _ = Describe("Scan", func() {
 		Expect(report.Unrepairable).To(Equal(0))
 	})
 
-	It("reports the corrupt batch with topic, partition, offset and byte position (positive control)", func() {
-		first := buildBatch(0, []byte("first-value"))
-		second := buildBatch(1, []byte("second-value"))
-		secondCopy := append([]byte{}, second...)
-		secondCopy[21+20] ^= 0x01 // flip one payload byte in the second batch
-		writeSegment(partDir, "00000000000000000000.log", first, secondCopy)
+	It(
+		"reports the corrupt batch with topic, partition, offset and byte position (positive control)",
+		func() {
+			first := buildBatch(0, []byte("first-value"))
+			second := buildBatch(1, []byte("second-value"))
+			secondCopy := append([]byte{}, second...)
+			secondCopy[21+20] ^= 0x01 // flip one payload byte in the second batch
+			writeSegment(partDir, "00000000000000000000.log", first, secondCopy)
 
-		report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(report.Batches).To(Equal(2))
-		Expect(report.Corrupt).To(Equal(1))
-		Expect(report.Findings).To(HaveLen(1))
-		f := report.Findings[0]
-		Expect(f.Topic).To(Equal("develop-core-candle-v1-event"))
-		Expect(f.Partition).To(Equal("0"))
-		Expect(f.BaseOffset).To(Equal(int64(1)))
-		Expect(f.BytePosition).To(Equal(int64(len(first))))
-		Expect(f.CandidateCount).To(Equal(1))
-		Expect(f.PayloadOffset).To(Equal(20))
-		Expect(f.Repaired).To(BeFalse())
-		Expect(f.Unrepairable).To(BeFalse())
-	})
+			report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(report.Batches).To(Equal(2))
+			Expect(report.Corrupt).To(Equal(1))
+			Expect(report.Findings).To(HaveLen(1))
+			f := report.Findings[0]
+			Expect(f.Topic).To(Equal("develop-core-candle-v1-event"))
+			Expect(f.Partition).To(Equal("0"))
+			Expect(f.BaseOffset).To(Equal(int64(1)))
+			Expect(f.BytePosition).To(Equal(int64(len(first))))
+			Expect(f.CandidateCount).To(Equal(1))
+			Expect(f.PayloadOffset).To(Equal(20))
+			Expect(f.Repaired).To(BeFalse())
+			Expect(f.Unrepairable).To(BeFalse())
+		},
+	)
 
 	It("repairs a unique single-byte flip in place and leaves the stored CRC matching", func() {
 		original := buildBatch(0, []byte("the original value"))
@@ -201,8 +204,42 @@ var _ = Describe("Scan", func() {
 		Expect(after).To(Equal(corrupt))
 	})
 
+	It("reports a batch shorter than the batch header as unrepairable without panicking", func() {
+		short := make([]byte, 16)
+		binary.BigEndian.PutUint64(short[0:8], 0)
+		binary.BigEndian.PutUint32(
+			short[8:12],
+			4,
+		) // batchLength 4 → shorter than the 21-byte header
+		writeSegment(partDir, "00000000000000000000.log", short)
+
+		report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir, Repair: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report.Corrupt).To(Equal(1))
+		Expect(report.Repaired).To(Equal(0))
+		Expect(report.Unrepairable).To(Equal(1))
+		Expect(report.Findings).To(HaveLen(1))
+		Expect(report.Findings[0].Reason).To(Equal("batch shorter than header"))
+	})
+
+	It("reports a base offset above MaxInt64 as unrepairable instead of failing", func() {
+		batch := buildBatch(0, []byte("the original value"))
+		binary.BigEndian.PutUint64(batch[0:8], ^uint64(0)) // base offset > math.MaxInt64
+		writeSegment(partDir, "00000000000000000000.log", batch)
+
+		report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir, Repair: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report.Corrupt).To(Equal(1))
+		Expect(report.Repaired).To(Equal(0))
+		Expect(report.Unrepairable).To(Equal(1))
+		Expect(report.Findings).To(HaveLen(1))
+		Expect(report.Findings[0].Reason).To(Equal("base offset out of range"))
+	})
+
 	It("parses a partition directory name into topic and partition", func() {
-		topic, partition := scanner.ParsePartitionDir("develop-core-candle-v1-event-capitalcom-eurnzd-0")
+		topic, partition := scanner.ParsePartitionDir(
+			"develop-core-candle-v1-event-capitalcom-eurnzd-0",
+		)
 		Expect(topic).To(Equal("develop-core-candle-v1-event-capitalcom-eurnzd"))
 		Expect(partition).To(Equal("0"))
 		topic, partition = scanner.ParsePartitionDir("plain")

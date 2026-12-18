@@ -74,7 +74,9 @@ func Run(ctx context.Context, args []string) error {
 			if verbose {
 				level = slog.LevelDebug
 			}
-			slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+			slog.SetDefault(
+				slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})),
+			)
 
 			report, err := scanner.Scan(ctx, scanner.Options{Dir: dir, Repair: repair})
 			if err != nil {
@@ -106,17 +108,7 @@ func Run(ctx context.Context, args []string) error {
 				}
 			}
 			if report.Unrepairable > 0 {
-				if alertCmd != "" {
-					for _, f := range report.Findings {
-						if !f.Unrepairable {
-							continue
-						}
-						if err := postAlert(ctx, alertCmd, f); err != nil {
-							slog.Error("alert failed", "topic", f.Topic, "partition", f.Partition,
-								"offset", f.BaseOffset, "err", err)
-						}
-					}
-				}
+				postAlerts(ctx, alertCmd, report.Findings)
 				return &unrepairableError{count: report.Unrepairable}
 			}
 			return nil
@@ -124,9 +116,11 @@ func Run(ctx context.Context, args []string) error {
 	}
 
 	rootCmd.Flags().StringVar(&dir, "dir", "", "Kafka data dir (or a single partition dir) to scan")
-	rootCmd.Flags().BoolVar(&repair, "repair", false, "repair uniquely repairable single-byte corruption in place")
+	rootCmd.Flags().
+		BoolVar(&repair, "repair", false, "repair uniquely repairable single-byte corruption in place")
 	rootCmd.Flags().StringVar(&reportPath, "report", "", "write a JSON report to this path")
-	rootCmd.Flags().StringVar(&alertCmd, "alert-cmd", "attention-ask", "command used to alert on unrepairable corruption (empty disables)")
+	rootCmd.Flags().
+		StringVar(&alertCmd, "alert-cmd", "attention-ask", "command used to alert on unrepairable corruption (empty disables)")
 	rootCmd.Flags().BoolVar(&verbose, "verbose", false, "enable debug logging")
 	rootCmd.Version = version
 	_ = rootCmd.MarkFlagRequired("dir")
@@ -135,13 +129,36 @@ func Run(ctx context.Context, args []string) error {
 	return rootCmd.ExecuteContext(ctx)
 }
 
+// postAlerts posts one attention-board card per unrepairable finding. An
+// alert failure is logged and never blocks the report or the exit code.
+func postAlerts(ctx context.Context, alertCmd string, findings []scanner.Finding) {
+	if alertCmd == "" {
+		return
+	}
+	for _, f := range findings {
+		if !f.Unrepairable {
+			continue
+		}
+		if err := postAlert(ctx, alertCmd, f); err != nil {
+			slog.Error("alert failed", "topic", f.Topic, "partition", f.Partition,
+				"offset", f.BaseOffset, "err", err)
+		}
+	}
+}
+
 // postAlert posts an attention-board card naming the unrepairable batch.
 func postAlert(ctx context.Context, alertCmd string, f scanner.Finding) error {
 	key := fmt.Sprintf("kafka-log-verify:%s:%s:%d", f.Topic, f.Partition, f.BaseOffset)
 	payload := fmt.Sprintf(
 		"Kafka log corruption not repairable: topic=%s partition=%s offset=%d file=%s byte_position=%d stored_crc=%08x computed_crc=%08x reason=%s",
-		f.Topic, f.Partition, f.BaseOffset, f.File, f.BytePosition,
-		f.StoredCRC, f.ComputedCRC, f.Reason,
+		f.Topic,
+		f.Partition,
+		f.BaseOffset,
+		f.File,
+		f.BytePosition,
+		f.StoredCRC,
+		f.ComputedCRC,
+		f.Reason,
 	)
 	cmd := exec.CommandContext(ctx, alertCmd, "post", "--dedup-key", key, "--payload", payload)
 	out, err := cmd.CombinedOutput()
