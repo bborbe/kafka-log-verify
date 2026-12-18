@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0
 
 - feat: scan Kafka `.log` segment files and verify every record batch's CRC32C, reporting each corrupt batch with topic, partition, base offset, byte position and stored/computed CRC
 - feat: repair unique single-byte corruption in place (flip the byte back + rewrite the stored CRC) only when the candidate is unique and the record set still parses; anything else is reported unrepairable and raises an `attention-ask post` alert, never silently patched
