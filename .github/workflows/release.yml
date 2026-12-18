@@ -1,0 +1,37 @@
+name: Release
+
+# Triggered when a GitHub Release is PUBLISHED — deliberately not on tag push.
+# The maintainer bot's auto-release flow rewrites `## Unreleased`, commits, tags,
+# pushes and publishes the GitHub Release. Publishing is the event that fires
+# this workflow, so a release is built exactly once, after the tag exists.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # goreleaser needs full history + tags to resolve {{ .Tag }}.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: 'v2.20.1'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

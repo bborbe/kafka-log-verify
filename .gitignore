@@ -1,0 +1,16 @@
+/.idea
+/.claude
+/.update-logs/
+/cover.out
+/coverage.html
+/coverage.out
+/data
+/kafka-log-verify
+/vendor
+/bin/
+/.dark-factory.lock
+/.dark-factory.log
+/prompts/log
+/specs/log
+/.dark-factory.daemon.out
+gha-creds-*.json

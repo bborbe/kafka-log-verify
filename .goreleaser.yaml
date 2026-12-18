@@ -1,0 +1,52 @@
+version: 2
+
+project_name: kafka-log-verify
+
+builds:
+  - id: kafka-log-verify
+    binary: kafka-log-verify
+    main: .
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/kafka-log-verify/pkg/cli.version={{ .Tag }}
+
+archives:
+  - id: kafka-log-verify
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  github:
+    owner: bborbe
+    name: kafka-log-verify
+  mode: keep-existing
+  replace_existing_artifacts: true
+
+homebrew_casks:
+  - name: kafka-log-verify
+    description: "Verify Kafka .log segment CRC32C and repair single-byte corruption"
+    homepage: "https://github.com/bborbe/kafka-log-verify"
+    repository:
+      owner: bborbe
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: goreleaser-bot
+      email: goreleaser@benjamin-borbe.de
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/kafka-log-verify"], must_succeed: false
+          end
