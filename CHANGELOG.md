@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: satisfy golangci-lint — bounds-check the uint64 base offset before conversion, drop the uint32→int32/byte conversions (gosec G115), split `Scan`/`scanFile` into helpers (gocognit), preallocate test slices (prealloc)
+- fix: bump golang.org/x/net to v0.64.0 (with x/sync, x/sys, x/text, x/tools) to clear the trivy HIGH CVEs CVE-2026-97044 and CVE-2026-97047 on CI
 
 ## v0.1.0
 

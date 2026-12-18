@@ -111,28 +111,31 @@ var _ = Describe("Scan", func() {
 		Expect(report.Unrepairable).To(Equal(0))
 	})
 
-	It("reports the corrupt batch with topic, partition, offset and byte position (positive control)", func() {
-		first := buildBatch(0, []byte("first-value"))
-		second := buildBatch(1, []byte("second-value"))
-		secondCopy := append([]byte{}, second...)
-		secondCopy[21+20] ^= 0x01 // flip one payload byte in the second batch
-		writeSegment(partDir, "00000000000000000000.log", first, secondCopy)
+	It(
+		"reports the corrupt batch with topic, partition, offset and byte position (positive control)",
+		func() {
+			first := buildBatch(0, []byte("first-value"))
+			second := buildBatch(1, []byte("second-value"))
+			secondCopy := append([]byte{}, second...)
+			secondCopy[21+20] ^= 0x01 // flip one payload byte in the second batch
+			writeSegment(partDir, "00000000000000000000.log", first, secondCopy)
 
-		report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(report.Batches).To(Equal(2))
-		Expect(report.Corrupt).To(Equal(1))
-		Expect(report.Findings).To(HaveLen(1))
-		f := report.Findings[0]
-		Expect(f.Topic).To(Equal("develop-core-candle-v1-event"))
-		Expect(f.Partition).To(Equal("0"))
-		Expect(f.BaseOffset).To(Equal(int64(1)))
-		Expect(f.BytePosition).To(Equal(int64(len(first))))
-		Expect(f.CandidateCount).To(Equal(1))
-		Expect(f.PayloadOffset).To(Equal(20))
-		Expect(f.Repaired).To(BeFalse())
-		Expect(f.Unrepairable).To(BeFalse())
-	})
+			report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(report.Batches).To(Equal(2))
+			Expect(report.Corrupt).To(Equal(1))
+			Expect(report.Findings).To(HaveLen(1))
+			f := report.Findings[0]
+			Expect(f.Topic).To(Equal("develop-core-candle-v1-event"))
+			Expect(f.Partition).To(Equal("0"))
+			Expect(f.BaseOffset).To(Equal(int64(1)))
+			Expect(f.BytePosition).To(Equal(int64(len(first))))
+			Expect(f.CandidateCount).To(Equal(1))
+			Expect(f.PayloadOffset).To(Equal(20))
+			Expect(f.Repaired).To(BeFalse())
+			Expect(f.Unrepairable).To(BeFalse())
+		},
+	)
 
 	It("repairs a unique single-byte flip in place and leaves the stored CRC matching", func() {
 		original := buildBatch(0, []byte("the original value"))
@@ -202,7 +205,9 @@ var _ = Describe("Scan", func() {
 	})
 
 	It("parses a partition directory name into topic and partition", func() {
-		topic, partition := scanner.ParsePartitionDir("develop-core-candle-v1-event-capitalcom-eurnzd-0")
+		topic, partition := scanner.ParsePartitionDir(
+			"develop-core-candle-v1-event-capitalcom-eurnzd-0",
+		)
 		Expect(topic).To(Equal("develop-core-candle-v1-event-capitalcom-eurnzd"))
 		Expect(partition).To(Equal("0"))
 		topic, partition = scanner.ParsePartitionDir("plain")

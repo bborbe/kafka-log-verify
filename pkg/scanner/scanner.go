@@ -261,7 +261,17 @@ func checkBatch(
 	if stored == calc {
 		return Finding{}, false, nil
 	}
-	finding, repairedBuf := examineCorrupt(topic, partition, path, pos, base, blen, stored, calc, payload)
+	finding, repairedBuf := examineCorrupt(
+		topic,
+		partition,
+		path,
+		pos,
+		base,
+		blen,
+		stored,
+		calc,
+		payload,
+	)
 	repairable := finding.Reason == "" && finding.CandidateCount == 1
 	switch {
 	case repair && repairable:
@@ -369,7 +379,11 @@ func singleByteCandidates(payload []byte, syndrome uint32) []candidate {
 // fields consume exactly the payload.
 func recordsParse(payload []byte) error {
 	if len(payload) < 40 {
-		return errors.Errorf(context.Background(), "payload shorter than batch header: %d", len(payload))
+		return errors.Errorf(
+			context.Background(),
+			"payload shorter than batch header: %d",
+			len(payload),
+		)
 	}
 	recordCountU := binary.BigEndian.Uint32(payload[36:40])
 	if recordCountU > math.MaxInt32 {
@@ -396,7 +410,12 @@ func recordsParse(payload []byte) error {
 		pos = end
 	}
 	if pos != len(payload) {
-		return errors.Errorf(context.Background(), "batch has %d trailing bytes after %d records", len(payload)-pos, recordCount)
+		return errors.Errorf(
+			context.Background(),
+			"batch has %d trailing bytes after %d records",
+			len(payload)-pos,
+			recordCount,
+		)
 	}
 	return nil
 }
