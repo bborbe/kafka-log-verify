@@ -177,12 +177,21 @@ func readBatch(
 	}
 	baseU := binary.BigEndian.Uint64(hdr[0:8])
 	if baseU > math.MaxInt64 {
-		return nil, Finding{}, errors.Errorf(ctx, "base offset out of range at %d in %s", pos, path)
+		return nil, Finding{
+			BytePosition: pos,
+			Reason:       "base offset out of range",
+		}, nil
 	}
 	base := int64(baseU)
 	blen := int64(binary.BigEndian.Uint32(hdr[8:12]))
 	if blen <= 0 || pos+12+blen > size {
 		return nil, Finding{BytePosition: pos, BaseOffset: base, BatchLength: blen}, nil
+	}
+	if blen < 9 {
+		return nil, Finding{
+			BytePosition: pos, BaseOffset: base, BatchLength: blen,
+			Reason: "batch shorter than header",
+		}, nil
 	}
 	buf = make([]byte, 12+blen)
 	if _, err := f.ReadAt(buf, pos); err != nil {
@@ -218,7 +227,9 @@ func scanFile(
 		if buf == nil {
 			meta.Topic, meta.Partition, meta.File = topic, partition, path
 			meta.Unrepairable = true
-			meta.Reason = "bad batchLength or truncated batch"
+			if meta.Reason == "" {
+				meta.Reason = "bad batchLength or truncated batch"
+			}
 			findings = append(findings, meta)
 			break
 		}

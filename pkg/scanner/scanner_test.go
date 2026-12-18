@@ -204,6 +204,38 @@ var _ = Describe("Scan", func() {
 		Expect(after).To(Equal(corrupt))
 	})
 
+	It("reports a batch shorter than the batch header as unrepairable without panicking", func() {
+		short := make([]byte, 16)
+		binary.BigEndian.PutUint64(short[0:8], 0)
+		binary.BigEndian.PutUint32(
+			short[8:12],
+			4,
+		) // batchLength 4 → shorter than the 21-byte header
+		writeSegment(partDir, "00000000000000000000.log", short)
+
+		report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir, Repair: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report.Corrupt).To(Equal(1))
+		Expect(report.Repaired).To(Equal(0))
+		Expect(report.Unrepairable).To(Equal(1))
+		Expect(report.Findings).To(HaveLen(1))
+		Expect(report.Findings[0].Reason).To(Equal("batch shorter than header"))
+	})
+
+	It("reports a base offset above MaxInt64 as unrepairable instead of failing", func() {
+		batch := buildBatch(0, []byte("the original value"))
+		binary.BigEndian.PutUint64(batch[0:8], ^uint64(0)) // base offset > math.MaxInt64
+		writeSegment(partDir, "00000000000000000000.log", batch)
+
+		report, err := scanner.Scan(ctx, scanner.Options{Dir: tmpDir, Repair: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report.Corrupt).To(Equal(1))
+		Expect(report.Repaired).To(Equal(0))
+		Expect(report.Unrepairable).To(Equal(1))
+		Expect(report.Findings).To(HaveLen(1))
+		Expect(report.Findings[0].Reason).To(Equal("base offset out of range"))
+	})
+
 	It("parses a partition directory name into topic and partition", func() {
 		topic, partition := scanner.ParsePartitionDir(
 			"develop-core-candle-v1-event-capitalcom-eurnzd-0",
