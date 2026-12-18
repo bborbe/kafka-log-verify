@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,7 +30,7 @@ type Finding struct {
 	File           string `json:"file"`
 	BytePosition   int64  `json:"byte_position"`
 	BaseOffset     int64  `json:"base_offset"`
-	BatchLength    int32  `json:"batch_length"`
+	BatchLength    int64  `json:"batch_length"`
 	StoredCRC      uint32 `json:"stored_crc"`
 	ComputedCRC    uint32 `json:"computed_crc"`
 	CandidateCount int    `json:"candidate_count"`
@@ -71,32 +72,45 @@ func Scan(ctx context.Context, opts Options) (*Report, error) {
 	}
 	report := &Report{Dir: opts.Dir, Findings: []Finding{}}
 	for _, dir := range dirs {
-		topic, partition := ParsePartitionDir(filepath.Base(dir))
-		files, err := filepath.Glob(filepath.Join(dir, "*.log"))
-		if err != nil {
-			return nil, errors.Wrapf(ctx, err, "glob log files in %s", dir)
-		}
-		sort.Strings(files)
-		for _, file := range files {
-			report.Files++
-			batches, findings, err := scanFile(ctx, file, topic, partition, opts.Repair)
-			if err != nil {
-				return nil, errors.Wrapf(ctx, err, "scan %s", file)
-			}
-			report.Batches += batches
-			for _, f := range findings {
-				report.Corrupt++
-				if f.Repaired {
-					report.Repaired++
-				}
-				if f.Unrepairable {
-					report.Unrepairable++
-				}
-				report.Findings = append(report.Findings, f)
-			}
+		if err := scanPartitionDir(ctx, dir, opts.Repair, report); err != nil {
+			return nil, err
 		}
 	}
 	return report, nil
+}
+
+// scanPartitionDir scans every .log segment in one partition directory and
+// adds the results to report.
+func scanPartitionDir(ctx context.Context, dir string, repair bool, report *Report) error {
+	topic, partition := ParsePartitionDir(filepath.Base(dir))
+	files, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	if err != nil {
+		return errors.Wrapf(ctx, err, "glob log files in %s", dir)
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		report.Files++
+		batches, findings, err := scanFile(ctx, file, topic, partition, repair)
+		if err != nil {
+			return errors.Wrapf(ctx, err, "scan %s", file)
+		}
+		report.Batches += batches
+		report.addFindings(findings)
+	}
+	return nil
+}
+
+func (r *Report) addFindings(findings []Finding) {
+	for _, f := range findings {
+		r.Corrupt++
+		if f.Repaired {
+			r.Repaired++
+		}
+		if f.Unrepairable {
+			r.Unrepairable++
+		}
+		r.Findings = append(r.Findings, f)
+	}
 }
 
 // partitionDirs returns every directory under root that directly contains a
@@ -145,16 +159,45 @@ func ParsePartitionDir(name string) (string, string) {
 	return name[:i], name[i+1:]
 }
 
+func openLogFile(path string, repair bool) (*os.File, error) {
+	if repair {
+		return os.OpenFile(path, os.O_RDWR, 0)
+	}
+	return os.OpenFile(path, os.O_RDONLY, 0)
+}
+
+// readBatch reads the batch at pos. A nil buf means the batch header is invalid
+// or the batch is truncated, and bad carries the position and length read.
+func readBatch(
+	ctx context.Context, f *os.File, path string, pos, size int64,
+) (buf []byte, bad Finding, err error) {
+	hdr := make([]byte, 12)
+	if _, err := f.ReadAt(hdr, pos); err != nil {
+		return nil, Finding{}, errors.Wrapf(ctx, err, "read batch header at %d in %s", pos, path)
+	}
+	baseU := binary.BigEndian.Uint64(hdr[0:8])
+	if baseU > math.MaxInt64 {
+		return nil, Finding{}, errors.Errorf(ctx, "base offset out of range at %d in %s", pos, path)
+	}
+	base := int64(baseU)
+	blen := int64(binary.BigEndian.Uint32(hdr[8:12]))
+	if blen <= 0 || pos+12+blen > size {
+		return nil, Finding{BytePosition: pos, BaseOffset: base, BatchLength: blen}, nil
+	}
+	buf = make([]byte, 12+blen)
+	if _, err := f.ReadAt(buf, pos); err != nil {
+		return nil, Finding{}, errors.Wrapf(ctx, err, "read batch at %d in %s", pos, path)
+	}
+	return buf, Finding{BytePosition: pos, BaseOffset: base, BatchLength: blen}, nil
+}
+
 func scanFile(
 	ctx context.Context,
 	path string,
 	topic, partition string,
 	repair bool,
 ) (int, []Finding, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY, 0)
-	if repair {
-		f, err = os.OpenFile(path, os.O_RDWR, 0)
-	}
+	f, err := openLogFile(path, repair)
 	if err != nil {
 		return 0, nil, errors.Wrapf(ctx, err, "open %s", path)
 	}
@@ -168,64 +211,75 @@ func scanFile(
 	batches := 0
 	var pos int64
 	for pos+12 <= size {
-		hdr := make([]byte, 12)
-		if _, err := f.ReadAt(hdr, pos); err != nil {
-			return 0, nil, errors.Wrapf(ctx, err, "read batch header at %d in %s", pos, path)
+		buf, meta, err := readBatch(ctx, f, path, pos, size)
+		if err != nil {
+			return 0, nil, err
 		}
-		base := int64(binary.BigEndian.Uint64(hdr[0:8]))
-		blen := int32(binary.BigEndian.Uint32(hdr[8:12]))
-		if blen <= 0 || pos+12+int64(blen) > size {
-			findings = append(findings, Finding{
-				Topic: topic, Partition: partition, File: path, BytePosition: pos,
-				BaseOffset: base, BatchLength: blen, Unrepairable: true,
-				Reason: "bad batchLength or truncated batch",
-			})
+		if buf == nil {
+			meta.Topic, meta.Partition, meta.File = topic, partition, path
+			meta.Unrepairable = true
+			meta.Reason = "bad batchLength or truncated batch"
+			findings = append(findings, meta)
 			break
 		}
-		total := 12 + int64(blen)
-		buf := make([]byte, total)
-		if _, err := f.ReadAt(buf, pos); err != nil {
-			return 0, nil, errors.Wrapf(ctx, err, "read batch at %d in %s", pos, path)
-		}
 		batches++
-		if buf[16] != 2 {
-			findings = append(findings, Finding{
-				Topic: topic, Partition: partition, File: path, BytePosition: pos,
-				BaseOffset: base, BatchLength: blen, Unrepairable: true,
-				Reason: "unsupported magic " + strconv.Itoa(int(buf[16])),
-			})
-			pos += total
-			continue
+		finding, corrupt, err := checkBatch(
+			ctx, f, path, topic, partition, pos, buf, meta.BaseOffset, meta.BatchLength, repair,
+		)
+		if err != nil {
+			return 0, nil, err
 		}
-		stored := binary.BigEndian.Uint32(buf[17:21])
-		payload := buf[21:]
-		calc := crc32.Checksum(payload, castagnoli)
-		if stored == calc {
-			pos += total
-			continue
+		if corrupt {
+			findings = append(findings, finding)
 		}
-		finding, repairedBuf := examineCorrupt(topic, partition, path, pos, base, blen, stored, calc, payload)
-		repairable := finding.Reason == "" && finding.CandidateCount == 1
-		switch {
-		case repair && repairable:
-			if err := writeBatch(ctx, f, path, pos, buf, repairedBuf); err != nil {
-				return 0, nil, err
-			}
-			finding.Repaired = true
-		case !repairable:
-			finding.Unrepairable = true
-			if finding.Reason == "" {
-				if finding.CandidateCount == 0 {
-					finding.Reason = "no single-byte candidate"
-				} else {
-					finding.Reason = "ambiguous: multiple single-byte candidates"
-				}
-			}
-		}
-		findings = append(findings, finding)
-		pos += total
+		pos += int64(len(buf))
 	}
 	return batches, findings, nil
+}
+
+// checkBatch verifies one batch's CRC32C and, when repair is set, repairs a
+// uniquely repairable single-byte corruption. corrupt is false for a valid batch.
+func checkBatch(
+	ctx context.Context,
+	f *os.File,
+	path, topic, partition string,
+	pos int64,
+	buf []byte,
+	base, blen int64,
+	repair bool,
+) (Finding, bool, error) {
+	if buf[16] != 2 {
+		return Finding{
+			Topic: topic, Partition: partition, File: path, BytePosition: pos,
+			BaseOffset: base, BatchLength: blen, Unrepairable: true,
+			Reason: "unsupported magic " + strconv.Itoa(int(buf[16])),
+		}, true, nil
+	}
+	stored := binary.BigEndian.Uint32(buf[17:21])
+	payload := buf[21:]
+	calc := crc32.Checksum(payload, castagnoli)
+	if stored == calc {
+		return Finding{}, false, nil
+	}
+	finding, repairedBuf := examineCorrupt(topic, partition, path, pos, base, blen, stored, calc, payload)
+	repairable := finding.Reason == "" && finding.CandidateCount == 1
+	switch {
+	case repair && repairable:
+		if err := writeBatch(ctx, f, path, pos, buf, repairedBuf); err != nil {
+			return Finding{}, false, err
+		}
+		finding.Repaired = true
+	case !repairable:
+		finding.Unrepairable = true
+		if finding.Reason == "" {
+			if finding.CandidateCount == 0 {
+				finding.Reason = "no single-byte candidate"
+			} else {
+				finding.Reason = "ambiguous: multiple single-byte candidates"
+			}
+		}
+	}
+	return finding, true, nil
 }
 
 // examineCorrupt looks for single-byte repair candidates in a corrupt batch.
@@ -236,7 +290,7 @@ func examineCorrupt(
 	topic, partition, path string,
 	pos int64,
 	base int64,
-	blen int32,
+	blen int64,
 	stored, calc uint32,
 	payload []byte,
 ) (Finding, []byte) {
@@ -303,7 +357,7 @@ func singleByteCandidates(payload []byte, syndrome uint32) []candidate {
 		}
 		for v := 0; v < 256; v++ {
 			e := effect[v]
-			next[v] = castagnoli[byte(e)] ^ (e >> 8)
+			next[v] = castagnoli[e&0xff] ^ (e >> 8)
 		}
 		effect, next = next, effect
 	}
@@ -317,10 +371,11 @@ func recordsParse(payload []byte) error {
 	if len(payload) < 40 {
 		return errors.Errorf(context.Background(), "payload shorter than batch header: %d", len(payload))
 	}
-	recordCount := int(int32(binary.BigEndian.Uint32(payload[36:40])))
-	if recordCount < 0 {
-		return errors.Errorf(context.Background(), "negative record count %d", recordCount)
+	recordCountU := binary.BigEndian.Uint32(payload[36:40])
+	if recordCountU > math.MaxInt32 {
+		return errors.Errorf(context.Background(), "record count too large %d", recordCountU)
 	}
+	recordCount := int(recordCountU)
 	pos := 40
 	for i := 0; i < recordCount; i++ {
 		rlen, n, err := readVarint(payload, pos)

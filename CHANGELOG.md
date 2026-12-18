@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- fix: satisfy golangci-lint — bounds-check the uint64 base offset before conversion, drop the uint32→int32/byte conversions (gosec G115), split `Scan`/`scanFile` into helpers (gocognit), preallocate test slices (prealloc)
+
 ## v0.1.0
 
 - feat: scan Kafka `.log` segment files and verify every record batch's CRC32C, reporting each corrupt batch with topic, partition, base offset, byte position and stored/computed CRC

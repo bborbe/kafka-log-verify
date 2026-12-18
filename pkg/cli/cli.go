@@ -106,17 +106,7 @@ func Run(ctx context.Context, args []string) error {
 				}
 			}
 			if report.Unrepairable > 0 {
-				if alertCmd != "" {
-					for _, f := range report.Findings {
-						if !f.Unrepairable {
-							continue
-						}
-						if err := postAlert(ctx, alertCmd, f); err != nil {
-							slog.Error("alert failed", "topic", f.Topic, "partition", f.Partition,
-								"offset", f.BaseOffset, "err", err)
-						}
-					}
-				}
+				postAlerts(ctx, alertCmd, report.Findings)
 				return &unrepairableError{count: report.Unrepairable}
 			}
 			return nil
@@ -133,6 +123,23 @@ func Run(ctx context.Context, args []string) error {
 
 	rootCmd.SetArgs(args)
 	return rootCmd.ExecuteContext(ctx)
+}
+
+// postAlerts posts one attention-board card per unrepairable finding. An
+// alert failure is logged and never blocks the report or the exit code.
+func postAlerts(ctx context.Context, alertCmd string, findings []scanner.Finding) {
+	if alertCmd == "" {
+		return
+	}
+	for _, f := range findings {
+		if !f.Unrepairable {
+			continue
+		}
+		if err := postAlert(ctx, alertCmd, f); err != nil {
+			slog.Error("alert failed", "topic", f.Topic, "partition", f.Partition,
+				"offset", f.BaseOffset, "err", err)
+		}
+	}
 }
 
 // postAlert posts an attention-board card naming the unrepairable batch.

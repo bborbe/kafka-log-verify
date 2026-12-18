@@ -32,7 +32,7 @@ func encodeVarint(v int64) []byte {
 
 // encodeRecord builds one magic-2 record body prefixed by its length.
 func encodeRecord(offsetDelta int64, value []byte) []byte {
-	body := []byte{0} // attributes
+	body := make([]byte, 1, 64) // attributes
 	body = append(body, encodeVarint(0)...)
 	body = append(body, encodeVarint(offsetDelta)...)
 	body = append(body, encodeVarint(3)...) // key length
@@ -46,7 +46,7 @@ func encodeRecord(offsetDelta int64, value []byte) []byte {
 
 // buildBatch builds a valid magic-2 batch with one record per value.
 func buildBatch(baseOffset int64, values ...[]byte) []byte {
-	payload := make([]byte, 40)
+	payload := make([]byte, 40, 64)
 	binary.BigEndian.PutUint32(payload[2:6], uint32(len(values)-1)) // lastOffsetDelta
 	binary.BigEndian.PutUint64(payload[6:14], 1000)                 // baseTimestamp
 	binary.BigEndian.PutUint64(payload[14:22], 1000)                // maxTimestamp
