@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- chore: update github.com/bborbe/errors to v1.7.4, github.com/onsi/ginkgo/v2 to v2.35.0
+
 ## v0.1.1
 
 - fix: satisfy golangci-lint — bounds-check the uint64 base offset before conversion, drop the uint32→int32/byte conversions (gosec G115), split `Scan`/`scanFile` into helpers (gocognit), preallocate test slices (prealloc)
