@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.2
 
 - chore: update github.com/bborbe/errors to v1.7.4, github.com/onsi/ginkgo/v2 to v2.35.0
 
