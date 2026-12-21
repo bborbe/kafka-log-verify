@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- fix: stop a long scan or a named-pipe open promptly on SIGINT/SIGTERM with a non-zero exit, and apply `--repair` writes only after the whole file is scanned so an interrupted repair leaves the log unchanged
+
 ## v0.1.2
 
 - chore: update github.com/bborbe/errors to v1.7.4, github.com/onsi/ginkgo/v2 to v2.35.0

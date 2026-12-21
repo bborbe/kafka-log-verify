@@ -159,11 +159,33 @@ func ParsePartitionDir(name string) (string, string) {
 	return name[:i], name[i+1:]
 }
 
-func openLogFile(path string, repair bool) (*os.File, error) {
-	if repair {
-		return os.OpenFile(path, os.O_RDWR, 0)
+// openLogFile opens path without blocking past context cancellation: opening
+// a named pipe with no writer blocks until a writer appears, so the open runs
+// in a goroutine and the caller returns as soon as ctx is done. The blocked
+// goroutine is abandoned; the CLI process exits right after.
+func openLogFile(ctx context.Context, path string, repair bool) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return os.OpenFile(path, os.O_RDONLY, 0)
+	type result struct {
+		file *os.File
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		flag := os.O_RDONLY
+		if repair {
+			flag = os.O_RDWR
+		}
+		file, err := os.OpenFile(path, flag, 0)
+		done <- result{file: file, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		return r.file, r.err
+	}
 }
 
 // readBatch reads the batch at pos. A nil buf means the batch header is invalid
@@ -206,7 +228,7 @@ func scanFile(
 	topic, partition string,
 	repair bool,
 ) (int, []Finding, error) {
-	f, err := openLogFile(path, repair)
+	f, err := openLogFile(ctx, path, repair)
 	if err != nil {
 		return 0, nil, errors.Wrapf(ctx, err, "open %s", path)
 	}
@@ -217,9 +239,13 @@ func scanFile(
 	}
 	size := info.Size()
 	var findings []Finding
+	var pending []pendingWrite
 	batches := 0
 	var pos int64
 	for pos+12 <= size {
+		if err := ctx.Err(); err != nil {
+			return 0, nil, err
+		}
 		buf, meta, err := readBatch(ctx, f, path, pos, size)
 		if err != nil {
 			return 0, nil, err
@@ -234,43 +260,60 @@ func scanFile(
 			break
 		}
 		batches++
-		finding, corrupt, err := checkBatch(
-			ctx, f, path, topic, partition, pos, buf, meta.BaseOffset, meta.BatchLength, repair,
+		finding, corrupt := checkBatch(
+			path, topic, partition, pos, buf, meta.BaseOffset, meta.BatchLength, repair, &pending,
 		)
-		if err != nil {
-			return 0, nil, err
-		}
 		if corrupt {
 			findings = append(findings, finding)
 		}
 		pos += int64(len(buf))
 	}
+	// Apply repairs only after the whole file is scanned: a signal during the
+	// scan leaves the file byte-identical instead of partially repaired.
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	for _, w := range pending {
+		if err := writeBatch(ctx, f, path, w.pos, w.buf); err != nil {
+			return 0, nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
 	return batches, findings, nil
 }
 
-// checkBatch verifies one batch's CRC32C and, when repair is set, repairs a
-// uniquely repairable single-byte corruption. corrupt is false for a valid batch.
+// pendingWrite is one repaired batch buffered until the scan of its file
+// completes.
+type pendingWrite struct {
+	pos int64
+	buf []byte
+}
+
+// checkBatch verifies one batch's CRC32C and, when repair is set, queues a
+// uniquely repairable single-byte corruption for writing after the scan
+// completes. corrupt is false for a valid batch.
 func checkBatch(
-	ctx context.Context,
-	f *os.File,
 	path, topic, partition string,
 	pos int64,
 	buf []byte,
 	base, blen int64,
 	repair bool,
-) (Finding, bool, error) {
+	pending *[]pendingWrite,
+) (Finding, bool) {
 	if buf[16] != 2 {
 		return Finding{
 			Topic: topic, Partition: partition, File: path, BytePosition: pos,
 			BaseOffset: base, BatchLength: blen, Unrepairable: true,
 			Reason: "unsupported magic " + strconv.Itoa(int(buf[16])),
-		}, true, nil
+		}, true
 	}
 	stored := binary.BigEndian.Uint32(buf[17:21])
 	payload := buf[21:]
 	calc := crc32.Checksum(payload, castagnoli)
 	if stored == calc {
-		return Finding{}, false, nil
+		return Finding{}, false
 	}
 	finding, repairedBuf := examineCorrupt(
 		topic,
@@ -286,9 +329,11 @@ func checkBatch(
 	repairable := finding.Reason == "" && finding.CandidateCount == 1
 	switch {
 	case repair && repairable:
-		if err := writeBatch(ctx, f, path, pos, buf, repairedBuf); err != nil {
-			return Finding{}, false, err
-		}
+		repaired := make([]byte, len(buf))
+		copy(repaired, buf)
+		binary.BigEndian.PutUint32(repaired[17:21], crc32.Checksum(repairedBuf, castagnoli))
+		copy(repaired[21:], repairedBuf)
+		*pending = append(*pending, pendingWrite{pos: pos, buf: repaired})
 		finding.Repaired = true
 	case !repairable:
 		finding.Unrepairable = true
@@ -300,7 +345,7 @@ func checkBatch(
 			}
 		}
 	}
-	return finding, true, nil
+	return finding, true
 }
 
 // examineCorrupt looks for single-byte repair candidates in a corrupt batch.
@@ -342,9 +387,7 @@ func examineCorrupt(
 	return finding, fixed
 }
 
-func writeBatch(ctx context.Context, f *os.File, path string, pos int64, buf, fixed []byte) error {
-	binary.BigEndian.PutUint32(buf[17:21], crc32.Checksum(fixed, castagnoli))
-	copy(buf[21:], fixed)
+func writeBatch(ctx context.Context, f *os.File, path string, pos int64, buf []byte) error {
 	if _, err := f.WriteAt(buf, pos); err != nil {
 		return errors.Wrapf(ctx, err, "write repaired batch at %d in %s", pos, path)
 	}
