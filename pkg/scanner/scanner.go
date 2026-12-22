@@ -159,33 +159,27 @@ func ParsePartitionDir(name string) (string, string) {
 	return name[:i], name[i+1:]
 }
 
-// openLogFile opens path without blocking past context cancellation: opening
-// a named pipe with no writer blocks until a writer appears, so the open runs
-// in a goroutine and the caller returns as soon as ctx is done. The blocked
-// goroutine is abandoned; the CLI process exits right after.
+// openLogFile opens path for scanning. A named pipe would block open(2) until
+// a writer connects, and a pipe has no size to scan, so instead of opening it
+// wait for cancellation: the caller returns promptly on SIGINT/SIGTERM with no
+// goroutine or file descriptor left behind.
 func openLogFile(ctx context.Context, path string, repair bool) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	type result struct {
-		file *os.File
-		err  error
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
 	}
-	done := make(chan result, 1)
-	go func() {
-		flag := os.O_RDONLY
-		if repair {
-			flag = os.O_RDWR
-		}
-		file, err := os.OpenFile(path, flag, 0)
-		done <- result{file: file, err: err}
-	}()
-	select {
-	case <-ctx.Done():
+	if info.Mode()&os.ModeNamedPipe != 0 {
+		<-ctx.Done()
 		return nil, ctx.Err()
-	case r := <-done:
-		return r.file, r.err
 	}
+	flag := os.O_RDONLY
+	if repair {
+		flag = os.O_RDWR
+	}
+	return os.OpenFile(path, flag, 0)
 }
 
 // readBatch reads the batch at pos. A nil buf means the batch header is invalid
@@ -243,8 +237,10 @@ func scanFile(
 	batches := 0
 	var pos int64
 	for pos+12 <= size {
-		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+		select {
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		default:
 		}
 		buf, meta, err := readBatch(ctx, f, path, pos, size)
 		if err != nil {
@@ -269,7 +265,9 @@ func scanFile(
 		pos += int64(len(buf))
 	}
 	// Apply repairs only after the whole file is scanned: a signal during the
-	// scan leaves the file byte-identical instead of partially repaired.
+	// scan leaves the file byte-identical instead of partially repaired. Once
+	// writing starts it runs to completion so a signal mid-write cannot leave
+	// some batches repaired and others not.
 	if err := ctx.Err(); err != nil {
 		return 0, nil, err
 	}
