@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.3
 
 - fix: stop a long scan or a named-pipe open promptly on SIGINT/SIGTERM with a non-zero exit, and apply `--repair` writes only after the whole file is scanned so an interrupted repair leaves the log unchanged
 
