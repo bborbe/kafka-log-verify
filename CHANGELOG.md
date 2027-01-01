@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.4
 
 - chore: update github.com/bborbe/errors to v1.7.5
 
